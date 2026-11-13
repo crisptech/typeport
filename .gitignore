@@ -1,0 +1,29 @@
+# build output
+target/
+dist/
+build/
+*.egg-info/
+*.pdb
+*.dll
+*.so
+*.dylib
+
+# Python
+__pycache__/
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# local scratch (the raw Unicode data files live here), logs and secrets
+work/
+*.log
+.env*
+!.env.example
+*.key
+*.pem
+
+# editor and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

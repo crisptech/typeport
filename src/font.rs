@@ -70,8 +70,6 @@ pub struct Metrics {
     pub avg_char_width: i32,
 }
 
-/// The number of `i32` fields in [`Metrics`].
-pub const METRICS_FIELDS: usize = 34;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Cmap {

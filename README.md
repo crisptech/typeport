@@ -4,7 +4,7 @@ Fonts and text for Latheport 2.0: read font files, find installed fonts, measure
 break lines. The core is Rust with **no third-party crates** (standard library only), with a plain C
 interface (`typeport.dll`) and a small Python package over it with `ctypes`.
 
-**Status: first milestone, Latin text.** It is the text layer under deskport (Office documents with fixed
+**Status: first milestone, Latin text.** It is the text layer under officeport (Office documents with fixed
 page layout) and will later draw subtitles for a media library.
 
 ## What works today

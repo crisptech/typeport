@@ -186,13 +186,8 @@ pub fn render(outline: &Outline, scale: f32, dx: f32, dy: f32) -> Bitmap {
     if outline.segments.is_empty() || !(scale.is_finite() && scale > 0.0) {
         return Bitmap::default();
     }
-    let [x0, y0, x1, y1] = outline.bounds;
-    let left = (x0 * scale + dx).floor();
-    let right = (x1 * scale + dx).ceil();
-    let bottom = (y0 * scale + dy).floor();
-    let top = (y1 * scale + dy).ceil();
-    let (w, h) = (right - left, top - bottom);
-    if !(w.is_finite() && h.is_finite()) || w <= 0.0 || h <= 0.0 || w > MAX_SIDE || h > MAX_SIDE {
+    let (left, top, w, h) = frame(outline, scale, dx, dy);
+    if w <= 0.0 || h <= 0.0 || beyond(w, h) {
         return Bitmap::default();
     }
     let mut canvas = Canvas::new(w as usize, h as usize);
@@ -201,9 +196,37 @@ pub fn render(outline: &Outline, scale: f32, dx: f32, dy: f32) -> Bitmap {
     Bitmap { width: w as u32, height: h as u32, left: left as i32, top: top as i32, data: canvas.coverage() }
 }
 
+/// The bitmap's left and top edge, width and height, in whole pixels.
+fn frame(outline: &Outline, scale: f32, dx: f32, dy: f32) -> (f32, f32, f32, f32) {
+    let [x0, y0, x1, y1] = outline.bounds;
+    let (left, top) = ((x0 * scale + dx).floor(), (y1 * scale + dy).ceil());
+    (left, top, (x1 * scale + dx).ceil() - left, top - (y0 * scale + dy).floor())
+}
+
+fn beyond(w: f32, h: f32) -> bool {
+    !(w.is_finite() && h.is_finite()) || w > MAX_SIDE || h > MAX_SIDE
+}
+
+/// Whether `render` gives an empty bitmap because the glyph is larger than it draws. A blank or flat
+/// glyph is empty too, and isn't too large.
+pub fn too_large(outline: &Outline, scale: f32, dx: f32, dy: f32) -> bool {
+    let (_, _, w, h) = frame(outline, scale, dx, dy);
+    !outline.segments.is_empty() && beyond(w, h)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flat_glyph_is_empty_and_not_too_large() {
+        let flat = poly(&[(0.0, 0.0), (100.0, 0.0)]);
+        assert!(render(&flat, 1.0, 0.0, 0.0).data.is_empty() && !too_large(&flat, 1.0, 0.0, 0.0));
+        let square = poly(&[(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)]);
+        assert!(!render(&square, 1.0, 0.0, 0.0).data.is_empty() && !too_large(&square, 1.0, 0.0, 0.0));
+        assert!(render(&square, 100.0, 0.0, 0.0).data.is_empty() && too_large(&square, 100.0, 0.0, 0.0));
+        assert!(!too_large(&Outline::default(), 1e9, 0.0, 0.0));
+    }
 
     fn poly(points: &[(f32, f32)]) -> Outline {
         let mut o = Outline::default();

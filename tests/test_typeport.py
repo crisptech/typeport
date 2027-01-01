@@ -140,3 +140,13 @@ def test_odd_text_is_shaped_without_harm():
     for text in ("", "\u093f", "\u094d" * 50, "a\u0915\U0001f600", "\u0915" * 5000):
         got = font.shape_script(text) or []
         assert all(0 <= g[4] < len(text) for g in got)
+
+
+def test_render_glyph_rejects_values_out_of_range(arial):
+    g = arial.glyphs("g")[0]
+    for glyph, px in [(70000, 48), (-1, 48), (g, float("nan")), (g, float("inf")), (g, -5), (g, 0), (g, 20000)]:
+        with pytest.raises(typeport.TypeportError):
+            arial.render_glyph(glyph, px)
+    assert arial.render_glyph(arial.glyphs(" ")[0], 20000).width == 0  # a space is empty at any size
+    np = pytest.importorskip("numpy")  # a number from an array is a number too
+    assert arial.render_glyph(np.uint16(g), np.float32(48), np.float32(0.5)) == arial.render_glyph(g, 48, 0.5)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ctypes
 import math
+import numbers
 import os
 import re
 import sys
@@ -261,11 +262,14 @@ class Font:
 
     def render_glyph(self, glyph: int, px_per_em: float, dx: float = 0.0, dy: float = 0.0) -> Glyph:
         """A glyph's anti-aliased coverage bitmap at ``px_per_em`` pixels per em, shifted right by
-        ``dx`` and up by ``dy`` pixels. TrueType (glyf) and CFF outlines. A glyph id outside 0 to 65535, or a size that is not a positive finite number, raises `TypeportError` instead of drawing the wrong glyph or nothing."""
-        if isinstance(glyph, bool) or not isinstance(glyph, int) or not 0 <= glyph <= 65535:
+        ``dx`` and up by ``dy`` pixels. TrueType (glyf) and CFF outlines.
+
+        A glyph id outside 0 to 65535, a size that is not a positive finite number and a glyph too
+        large to draw raise `TypeportError`."""
+        if isinstance(glyph, bool) or not isinstance(glyph, numbers.Integral) or not 0 <= glyph <= 65535:
             raise TypeportError(f"glyph id {glyph!r} is outside 0 to 65535")
         for name, value in (("px_per_em", px_per_em), ("dx", dx), ("dy", dy)):
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            if isinstance(value, bool) or not isinstance(value, numbers.Real) or not math.isfinite(value):
                 raise TypeportError(f"{name} {value!r} is not a finite number")
         if px_per_em <= 0:
             raise TypeportError(f"px_per_em {px_per_em!r} is not positive")

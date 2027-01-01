@@ -379,12 +379,11 @@ pub unsafe extern "C" fn tp_render_glyph(font: *const Font, glyph: u16, px_per_e
             Err(e) => return e.code(),
         };
         let upem = f.metrics.units_per_em.max(1) as f32;
-        let b = crate::raster::render(&outline, px_per_em / upem, dx, dy);
-        if !outline.segments.is_empty() && b.data.is_empty() {
-            // The glyph has an outline but is too large to draw: an error, not an empty
-            // bitmap that looks like a space.
+        if crate::raster::too_large(&outline, px_per_em / upem, dx, dy) {
+            // An error, not an empty bitmap that looks like a space.
             return Error::BadValue.code();
         }
+        let b = crate::raster::render(&outline, px_per_em / upem, dx, dy);
         for (i, v) in [b.width as i32, b.height as i32, b.left, b.top].into_iter().enumerate() {
             *box_out.add(i) = v;
         }

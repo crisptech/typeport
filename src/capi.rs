@@ -370,6 +370,9 @@ pub unsafe extern "C" fn tp_render_glyph(font: *const Font, glyph: u16, px_per_e
         return NULL;
     }
     guard(|| {
+        if !(px_per_em.is_finite() && px_per_em > 0.0) || !dx.is_finite() || !dy.is_finite() {
+            return Error::BadValue.code();
+        }
         let f = &*font;
         let outline = match f.outline(glyph) {
             Ok(o) => o,
@@ -377,6 +380,11 @@ pub unsafe extern "C" fn tp_render_glyph(font: *const Font, glyph: u16, px_per_e
         };
         let upem = f.metrics.units_per_em.max(1) as f32;
         let b = crate::raster::render(&outline, px_per_em / upem, dx, dy);
+        if !outline.segments.is_empty() && b.data.is_empty() {
+            // The glyph has an outline but is too large to draw: an error, not an empty
+            // bitmap that looks like a space.
+            return Error::BadValue.code();
+        }
         for (i, v) in [b.width as i32, b.height as i32, b.left, b.top].into_iter().enumerate() {
             *box_out.add(i) = v;
         }

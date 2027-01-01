@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `render_glyph` now raises `TypeportError` for a glyph id outside 0 to 65535 and for a size that is not a positive finite number (or a glyph too large to draw), instead of silently drawing the wrong glyph or an empty bitmap.
+
 ## 2026-12-26: typeport 0.1.0, the first release: fonts, shaping, line breaking and drawing of text
 
 - A Rust core with no third-party crates, `typeport.dll` with a C interface, and a Python package over it.

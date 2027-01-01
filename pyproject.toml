@@ -4,14 +4,18 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "typeport"
-version = "0.0.1"
+version = "0.1.0"
 description = "Fonts and text: read font files, find installed fonts, measure and shape text, break lines. A Rust core with no third-party crates, a C interface and a small Python package."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE", "NOTICE-UNICODE.txt"]
-authors = [{ name = "Pure Tech" }]
+authors = [{ name = "Crisp Tech" }]
 requires-python = ">=3.10"
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/crisptech/typeport"
+Changelog = "https://github.com/crisptech/typeport/blob/main/CHANGELOG.md"
 
 [tool.setuptools.packages.find]
 where = ["python"]

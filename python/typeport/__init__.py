@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import ctypes
 import os
+import re
 import sys
 from pathlib import Path
 from typing import NamedTuple
 
-__version__ = "0.0.1"
+__version__ = "0.1.0"
 
 KERN = 1
 LIGATURES = 2
@@ -40,6 +41,11 @@ _ERRORS = {
     -100: "internal error in the typeport library",
     -101: "a null pointer was passed to the typeport library",
 }
+
+
+_COMPLEX = re.compile("[\u0900-\u109f\u1700-\u17ff\u1900-\u1cff\ua800-\ua82f\ua880-\ua8ff\ua930-\ua9ff\uaa00-\uaadf"
+                      "\uabc0-\uabff\U00011000-\U00011fff]")
+_UNSPACED = re.compile("[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u1950-\u19df\u1a20-\u1aad\ua9e0-\ua9fe\uaa60-\uaadf]")
 
 
 class TypeportError(Exception):
@@ -137,9 +143,26 @@ _lib.tp_font_advances.argtypes = [_p, ctypes.c_char_p, ctypes.c_size_t, _p, _p]
 _lib.tp_shape.argtypes = [_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32, _p, _p, _p, ctypes.c_size_t]
 _lib.tp_kern_source.argtypes = [_p]
 _lib.tp_has_ligatures.argtypes = [_p]
+_lib.tp_shape_script.argtypes = [_p, ctypes.c_char_p, ctypes.c_size_t, _p, _p, ctypes.c_size_t]
+_lib.tp_word_breaks.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p]
 _lib.tp_line_breaks.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p]
 _lib.tp_find_font.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_char_p,
                               ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32)]
+_lib.tp_render_glyph.argtypes = [_p, ctypes.c_uint16, ctypes.c_float, ctypes.c_float, ctypes.c_float,
+                                 ctypes.POINTER(ctypes.c_int32), ctypes.c_char_p, ctypes.c_size_t]
+
+_lib.tp_bitmap_effect.argtypes = [ctypes.c_uint32, ctypes.c_float, ctypes.POINTER(ctypes.c_int32), ctypes.c_char_p,
+                                  ctypes.POINTER(ctypes.c_int32), ctypes.c_char_p, ctypes.c_size_t]
+
+class Glyph(NamedTuple):
+    """An 8-bit coverage bitmap: ``data`` is ``height`` rows of ``width`` bytes from the top; its
+    top-left corner is ``left`` pixels right of and ``top`` pixels above the glyph origin."""
+
+    width: int
+    height: int
+    left: int
+    top: int
+    data: bytes
 
 
 def _utf32(text: str) -> bytes:
@@ -181,7 +204,8 @@ class Font:
             self._handle = None
 
     def __del__(self):
-        self.close()
+        if _lib is not None:  # gone when Python is shutting down
+            self.close()
 
     def __enter__(self):
         return self
@@ -234,6 +258,15 @@ class Font:
         _check(_lib.tp_font_advances(self._handle, _utf32(text), n, glyphs, advances))
         return glyphs[:], advances[:]
 
+    def render_glyph(self, glyph: int, px_per_em: float, dx: float = 0.0, dy: float = 0.0) -> Glyph:
+        """A glyph's anti-aliased coverage bitmap at ``px_per_em`` pixels per em, shifted right by
+        ``dx`` and up by ``dy`` pixels. TrueType (glyf) and CFF outlines."""
+        box = (ctypes.c_int32 * 4)()
+        size = _check(_lib.tp_render_glyph(self._handle, glyph, px_per_em, dx, dy, box, None, 0))
+        buf = ctypes.create_string_buffer(max(size, 1))
+        _check(_lib.tp_render_glyph(self._handle, glyph, px_per_em, dx, dy, box, buf, size))
+        return Glyph(box[0], box[1], box[2], box[3], buf.raw[:size])
+
     def shape(self, text: str, kern: bool = False, ligatures: bool = False) -> tuple[list[int], list[int], list[int]]:
         """(glyph ids, advances in font units, index of each glyph's first character)."""
         n = len(text)
@@ -243,6 +276,21 @@ class Font:
         flags = (KERN if kern else 0) | (LIGATURES if ligatures else 0)
         count = _check(_lib.tp_shape(self._handle, _utf32(text), n, flags, glyphs, advances, clusters, n))
         return glyphs[:count], advances[:count], clusters[:count]
+
+    def shape_script(self, text: str) -> list[tuple[int, int, int, int, int, int]] | None:
+        """Left-to-right text of a script whose letters change with their neighbours (`is_complex`), shaped by the system's
+        own engine (DirectWrite, HarfBuzz): for each glyph (id, advance, how far it moves right and up from its place, index
+        of the first character of its syllable, the advance the glyph has by itself), in font units. None where the system has no engine."""
+        n = len(text)
+        cap = 3 * n + 16
+        for _ in range(2):
+            glyphs = (ctypes.c_uint16 * cap)()
+            places = (ctypes.c_int32 * (5 * cap))()
+            count = _check(_lib.tp_shape_script(self._handle, _utf32(text), n, glyphs, places, cap))
+            if count <= cap:
+                break
+            cap = count
+        return [(glyphs[i], *places[5 * i:5 * i + 5]) for i in range(count)] or None
 
     def width(self, text: str, size: float, kern: bool = False, ligatures: bool = False) -> float:
         """The advance width of text in the unit of ``size``."""
@@ -277,9 +325,41 @@ def system_font_count() -> int:
     return _check(_lib.tp_system_font_count())
 
 
-def line_breaks(text: str) -> bytes:
-    """For each character: NO_BREAK, BREAK_ALLOWED or BREAK_MANDATORY after it (UAX #14)."""
+def is_complex(ch: str) -> bool:
+    """Whether a character belongs to a left-to-right script that `Font.shape_script` is for (Devanagari, Thai, Khmer...)."""
+    return _COMPLEX.match(ch) is not None
+
+
+def is_unspaced(ch: str) -> bool:
+    """Whether a character belongs to a script written without spaces between its words (Thai, Lao, Khmer, Burmese)."""
+    return _UNSPACED.match(ch) is not None
+
+
+def line_breaks(text: str, words: bool = False) -> bytes:
+    """For each character: NO_BREAK, BREAK_ALLOWED or BREAK_MANDATORY after it (UAX #14). With `words` also between the
+    words of Thai, Lao, Khmer and Burmese, which are written without spaces (by the system's dictionary, if it has one)."""
     n = len(text)
     out = ctypes.create_string_buffer(n)
     _check(_lib.tp_line_breaks(_utf32(text), n, out))
+    if words and _UNSPACED.search(text):
+        _check(_lib.tp_word_breaks(_utf32(text), n, out))
     return out.raw
+
+
+def _effect(kind: int, g: Glyph, amount: float) -> Glyph:
+    box_in = (ctypes.c_int32 * 4)(g.width, g.height, g.left, g.top)
+    box = (ctypes.c_int32 * 4)()
+    size = _check(_lib.tp_bitmap_effect(kind, amount, box_in, g.data, box, None, 0))
+    buf = ctypes.create_string_buffer(max(size, 1))
+    _check(_lib.tp_bitmap_effect(kind, amount, box_in, g.data, box, buf, size))
+    return Glyph(box[0], box[1], box[2], box[3], buf.raw[:size])
+
+
+def grow(g: Glyph, radius: float) -> Glyph:
+    """The bitmap grown by ``radius`` pixels in every direction, rounded and anti-aliased (an edge or border)."""
+    return _effect(1, g, radius)
+
+
+def blur(g: Glyph, sigma: float) -> Glyph:
+    """The bitmap blurred with a Gaussian of ``sigma`` pixels, total coverage kept (a soft shadow)."""
+    return _effect(2, g, sigma)

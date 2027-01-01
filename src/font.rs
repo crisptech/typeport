@@ -105,6 +105,10 @@ pub struct Font {
     kern: Vec<(usize, usize)>,
     gpos: OnceLock<Layout>,
     gsub: OnceLock<Layout>,
+    cff: OnceLock<Result<crate::cff::Prepared, Error>>,
+    /// The face's place in its file.
+    pub index: u32,
+    system: OnceLock<Option<crate::scripts::Face>>,
 }
 
 /// How many faces a font file holds (1 for a single font, more for a collection).
@@ -167,6 +171,9 @@ impl Font {
             kern: Vec::new(),
             gpos: OnceLock::new(),
             gsub: OnceLock::new(),
+            cff: OnceLock::new(),
+            index,
+            system: OnceLock::new(),
         };
         font.read_metrics()?;
         font.read_cmap()?;
@@ -175,9 +182,19 @@ impl Font {
         Ok(font)
     }
 
+    /// A CFF table's header, read once.
+    pub(crate) fn cff_prepared(&self, cff: Bytes) -> Result<&crate::cff::Prepared, Error> {
+        self.cff.get_or_init(|| crate::cff::prepare(cff)).as_ref().map_err(|e| *e)
+    }
+
     pub fn open(path: &std::path::Path, index: u32) -> Result<Font, Error> {
         let data = std::fs::read(path).map_err(|_| Error::Io)?;
         Font::from_bytes(data, index)
+    }
+
+    /// The font as the system's shaping engine holds it, made by `make` when first asked for (None: it can't).
+    pub(crate) fn system_face(&self, make: impl FnOnce() -> Option<crate::scripts::Face>) -> Option<&crate::scripts::Face> {
+        self.system.get_or_init(make).as_ref()
     }
 
     /// The whole font file.

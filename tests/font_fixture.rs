@@ -305,6 +305,13 @@ fn exercise(data: Vec<u8>) -> bool {
             sum += g.advance as i64 + g.id as i64;
         }
     }
+    // outlines and their bitmaps, for the glyphs of a short text
+    for &cp in &text[..80] {
+        if let Ok(o) = f.outline(f.glyph(cp)) {
+            let b = typeport::raster::render(&o, 32.0 / f.metrics.units_per_em.max(1) as f32, 0.25, 0.0);
+            sum += b.data.len() as i64 + o.segments.len() as i64;
+        }
+    }
     std::hint::black_box(sum);
     true
 }
@@ -353,9 +360,15 @@ fn damaged_fonts_never_panic() {
     if let Some(data) = installed {
         seeds.push(data);
     }
+    // and an installed CFF font (PostScript outlines), so the charstring interpreter sees damage
+    let cff = std::fs::read("C:/Windows/Fonts/MiriamLibre-Regular.otf").ok();
+    let with_cff = cff.is_some();
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
     let (mut cases, mut opened, mut slowest) = (0, 0, 0u128);
-    let per_seed = [2500, 1500, 500];
+    let per_seed = if with_installed { vec![2500, 1500, 500, 1500] } else { vec![2500, 1500, 1500] };
+    if let Some(data) = cff {
+        seeds.push(data);
+    }
     for (seed, &count) in seeds.iter().zip(&per_seed) {
         for _ in 0..count {
             let data = mutate(seed, &mut rng);
@@ -365,7 +378,7 @@ fn damaged_fonts_never_panic() {
             cases += 1;
         }
     }
-    println!("damaged fonts: {cases} cases, {opened} still opened, slowest {slowest} ms, installed font used: {with_installed}");
+    println!("damaged fonts: {cases} cases, {opened} still opened, slowest {slowest} ms, installed font used: {with_installed}, CFF font used: {with_cff}");
     assert!(slowest < 2000, "a damaged font took {slowest} ms");
     assert!(cases >= 4000);
 }
@@ -382,4 +395,78 @@ fn an_installed_font_when_there_is_one() {
     let digits: Vec<i32> = shape(&f, &cps("0123456789"), 0).iter().map(|g| g.advance).collect();
     assert!(digits.iter().all(|&a| a == digits[0] && a > 0));
     assert!(f.glyph('A' as u32) != 0 && f.glyph(0x10FFFF) == 0);
+}
+
+#[test]
+fn an_installed_fonts_outlines_render_with_their_true_area() {
+    let Some(found) = system::find("Arial", false, false) else {
+        println!("no Arial installed: outline test not run");
+        return;
+    };
+    let f = Font::open(&found.path, found.index).unwrap();
+    // "o" is two contours (outside and the counter), "i" two (stem and dot), "é" a composite
+    let contours = |cp: u32| f.outline(f.glyph(cp)).unwrap().segments.iter()
+        .filter(|s| matches!(s, typeport::outline::Segment::Move(_))).count();
+    assert_eq!((contours('o' as u32), contours('i' as u32), contours(' ' as u32)), (2, 2, 0));
+    assert!(contours(0xE9) >= 2, "é has the e and the accent");
+    // the bitmap's coverage equals the area the flattened outline encloses (shoelace), to 0.5 %
+    for cp in ['O', 'g', '&', 'B'] {
+        let o = f.outline(f.glyph(cp as u32)).unwrap();
+        let scale = 64.0 / f.metrics.units_per_em as f32;
+        let b = typeport::raster::render(&o, scale, 0.3, 0.0);
+        let covered: f64 = b.data.iter().map(|&v| v as f64 / 255.0).sum();
+        let mut area = 0.0f64;
+        typeport::raster::flatten(&o, |p| (p.x * scale, p.y * scale), |x0, y0, x1, y1| {
+            area += (x0 as f64) * (y1 as f64) - (x1 as f64) * (y0 as f64);
+        });
+        let area = (area / 2.0).abs();
+        assert!((covered / area - 1.0).abs() < 0.005, "{cp}: covered {covered:.1} vs area {area:.1}");
+    }
+}
+
+#[test]
+fn an_installed_cff_fonts_outlines_render_with_their_true_area() {
+    let Ok(f) = Font::open(std::path::Path::new("C:/Windows/Fonts/MiriamLibre-Regular.otf"), 0) else {
+        println!("no CFF font installed: CFF outline test not run");
+        return;
+    };
+    assert!(f.table(typeport::font::tag(b"glyf")).is_none(), "the test font must have CFF outlines");
+    let moves = |cp: u32| f.outline(f.glyph(cp)).unwrap().segments.iter()
+        .filter(|s| matches!(s, typeport::outline::Segment::Move(_))).count();
+    assert_eq!((moves('o' as u32), moves('l' as u32), moves(' ' as u32)), (2, 1, 0));
+    for cp in ['O', 'g', '&', 'B', '@'] {
+        let o = f.outline(f.glyph(cp as u32)).unwrap();
+        assert!(o.segments.iter().any(|s| matches!(s, typeport::outline::Segment::Cubic(..))));
+        let scale = 64.0 / f.metrics.units_per_em as f32;
+        let b = typeport::raster::render(&o, scale, 0.3, 0.0);
+        let covered: f64 = b.data.iter().map(|&v| v as f64 / 255.0).sum();
+        let mut area = 0.0f64;
+        typeport::raster::flatten(&o, |p| (p.x * scale, p.y * scale), |x0, y0, x1, y1| {
+            area += (x0 as f64) * (y1 as f64) - (x1 as f64) * (y0 as f64);
+        });
+        let area = (area / 2.0).abs();
+        assert!((covered / area - 1.0).abs() < 0.005, "{cp}: covered {covered:.1} vs area {area:.1}");
+    }
+}
+
+#[test]
+fn fallback_finds_a_font_for_each_script() {
+    if system::find("Segoe UI", false, false).is_none() {
+        println!("no Segoe UI: fallback test not run (not Windows?)");
+        return;
+    }
+    let family_of = |cp: u32| {
+        let found = system::fallback(cp, false, false, system::FALLBACK_FAMILIES)?;
+        let f = Font::open(&found.path, found.index).ok()?;
+        assert_ne!(f.glyph(cp), 0, "the font found must have the character");
+        Some(f.names.family.clone())
+    };
+    assert_eq!(family_of('A' as u32).as_deref(), Some("Segoe UI"));
+    let cjk = family_of(0x4E2D).expect("a CJK font for U+4E2D");
+    assert!(cjk.contains("YaHei") || cjk.contains("JhengHei") || cjk.contains("Gothic"), "{cjk}");
+    // Segoe UI Symbol has black-and-white emoji and comes first: colour (COLR) layers are not drawn
+    let emoji = family_of(0x1F600).expect("a font for U+1F600");
+    assert!(emoji.contains("Symbol") || emoji.contains("Emoji"), "{emoji}");
+    assert!(family_of(0x0939).is_some(), "a Devanagari font for U+0939");
+    assert_eq!(family_of(0x10FFFD), None, "a private-use plane character has no font");
 }

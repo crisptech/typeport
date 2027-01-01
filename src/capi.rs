@@ -8,7 +8,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
 use crate::font::{face_count, Font, Metrics};
-use crate::{linebreak, shape, system, Error};
+use crate::{linebreak, scripts, shape, system, Error};
 
 const PANIC: i32 = -100;
 const NULL: i32 = -101;
@@ -228,6 +228,48 @@ pub unsafe extern "C" fn tp_shape(
     })
 }
 
+/// Shapes left-to-right text of a script whose letters change with their neighbours (scripts::is_complex) by the system's
+/// own engine: glyph ids, and for each five numbers: its advance, how far right and up it moves from its place (font
+/// units), the index of the first character of its syllable, and the advance the glyph has by itself. Returns the number of glyphs (which can be more than
+/// `n`; when `cap` is smaller nothing is written), or 0 when the system has no engine.
+///
+/// # Safety
+/// `font` must be a live handle; `cps` must point to `n` items, `glyphs` to `cap` and `places` to five times as many.
+#[no_mangle]
+pub unsafe extern "C" fn tp_shape_script(font: *const Font, cps: *const u32, n: usize, glyphs: *mut u16, places: *mut i32, cap: usize) -> i32 {
+    if font.is_null() || glyphs.is_null() || places.is_null() {
+        return NULL;
+    }
+    guard(|| {
+        let shaped = scripts::shape(&*font, text(cps, n)).unwrap_or_default();
+        if shaped.len() <= cap {
+            for (i, g) in shaped.iter().enumerate() {
+                *glyphs.add(i) = g.id;
+                for (k, v) in [g.advance, g.x, g.y, g.cluster as i32, (*font).advance(g.id)].into_iter().enumerate() {
+                    *places.add(5 * i + k) = v;
+                }
+            }
+        }
+        shaped.len().min(i32::MAX as usize) as i32
+    })
+}
+
+/// Marks in `breaks` (tp_line_breaks' answer for the same text) where a line may also end between the words of Thai, Lao,
+/// Khmer and Burmese, which are written without spaces (the system's ICU library knows them; without it nothing changes).
+///
+/// # Safety
+/// `cps` and `breaks` must each point to `n` items.
+#[no_mangle]
+pub unsafe extern "C" fn tp_word_breaks(cps: *const u32, n: usize, breaks: *mut u8) -> i32 {
+    if breaks.is_null() {
+        return NULL;
+    }
+    guard(|| {
+        scripts::word_breaks(text(cps, n), std::slice::from_raw_parts_mut(breaks, n));
+        0
+    })
+}
+
 /// Where the font's kerning comes from: 0 none, 1 the kern table, 2 GPOS.
 ///
 /// # Safety
@@ -312,4 +354,72 @@ pub unsafe extern "C" fn tp_find_font(
 #[no_mangle]
 pub extern "C" fn tp_system_font_count() -> i32 {
     guard(|| system::installed().len().min(i32::MAX as usize) as i32)
+}
+
+/// Renders a glyph's outline as an 8-bit coverage bitmap at `px_per_em` pixels per em, shifted
+/// right by `dx` and up by `dy` pixels. `box_out` gets width, height, left and top (see
+/// [`crate::raster::Bitmap`]). Returns the bitmap's size in bytes (width * height, 0 for an
+/// empty glyph); the pixels are written only when `cap` is at least that.
+///
+/// # Safety
+/// `font` must be a live handle; `box_out` must point to 4 items; `buf` to `cap` bytes or null.
+#[no_mangle]
+pub unsafe extern "C" fn tp_render_glyph(font: *const Font, glyph: u16, px_per_em: f32, dx: f32, dy: f32,
+                                         box_out: *mut i32, buf: *mut u8, cap: usize) -> i32 {
+    if font.is_null() || box_out.is_null() {
+        return NULL;
+    }
+    guard(|| {
+        let f = &*font;
+        let outline = match f.outline(glyph) {
+            Ok(o) => o,
+            Err(e) => return e.code(),
+        };
+        let upem = f.metrics.units_per_em.max(1) as f32;
+        let b = crate::raster::render(&outline, px_per_em / upem, dx, dy);
+        for (i, v) in [b.width as i32, b.height as i32, b.left, b.top].into_iter().enumerate() {
+            *box_out.add(i) = v;
+        }
+        if !buf.is_null() && cap >= b.data.len() {
+            std::ptr::copy_nonoverlapping(b.data.as_ptr(), buf, b.data.len());
+        }
+        b.data.len().min(i32::MAX as usize) as i32
+    })
+}
+
+/// An effect on a coverage bitmap: `kind` 1 grows it by `amount` pixels (an edge or border), 2
+/// blurs it with a Gaussian of `amount` pixels. `box_in` holds width, height, left and top of
+/// `data`; `box_out` gets the result's. Returns the result's size in bytes; the pixels are
+/// written only when `cap` is at least that.
+///
+/// # Safety
+/// `box_in` and `box_out` must point to 4 items; `data` to width * height bytes; `buf` to `cap`
+/// bytes or null.
+#[no_mangle]
+pub unsafe extern "C" fn tp_bitmap_effect(kind: u32, amount: f32, box_in: *const i32, data: *const u8,
+                                          box_out: *mut i32, buf: *mut u8, cap: usize) -> i32 {
+    if box_in.is_null() || box_out.is_null() {
+        return NULL;
+    }
+    guard(|| {
+        let (w, h) = (*box_in, *box_in.add(1));
+        if w < 0 || h < 0 || (w > 0 && h > 0 && data.is_null()) {
+            return Error::BadValue.code();
+        }
+        let n = w as usize * h as usize;
+        let pixels = if n == 0 { Vec::new() } else { std::slice::from_raw_parts(data, n).to_vec() };
+        let b = crate::raster::Bitmap { width: w as u32, height: h as u32, left: *box_in.add(2), top: *box_in.add(3), data: pixels };
+        let r = match kind {
+            1 => crate::effects::grow(&b, amount),
+            2 => crate::effects::blur(&b, amount),
+            _ => return Error::BadValue.code(),
+        };
+        for (i, v) in [r.width as i32, r.height as i32, r.left, r.top].into_iter().enumerate() {
+            *box_out.add(i) = v;
+        }
+        if !buf.is_null() && cap >= r.data.len() {
+            std::ptr::copy_nonoverlapping(r.data.as_ptr(), buf, r.data.len());
+        }
+        r.data.len().min(i32::MAX as usize) as i32
+    })
 }

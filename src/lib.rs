@@ -6,10 +6,18 @@
 //! library only. [`capi`] is the plain C interface that the Python package wraps.
 
 pub mod bytes;
+// the C interface (tp_*): on by default; a Rust crate that links typeport (reelport) turns it off so
+// its own DLL does not export typeport's functions
+#[cfg(feature = "capi")]
 pub mod capi;
+pub mod effects;
+pub mod cff;
 pub mod font;
 pub mod layout;
 pub mod linebreak;
+pub mod outline;
+pub mod raster;
+pub mod scripts;
 pub mod shape;
 pub mod system;
 mod unicode_data;

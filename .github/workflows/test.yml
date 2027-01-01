@@ -1,0 +1,83 @@
+name: test
+
+# typeport's tests on Windows and Linux, and its Windows wheel (the library built in): made for every push,
+# attached to the GitHub release when a version tag is pushed.
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: python -m pip install "ruff>=0.16,<0.17"
+      - run: ruff check .
+      - run: cargo clippy --release --all-targets -- -D warnings
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: cargo test --release
+      - run: cargo build --release
+      - run: python -m pip install pytest numpy
+      - run: python -m pytest -q
+        env:
+          PYTHONPATH: python
+
+  wheel:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: cargo build --release
+      - run: Copy-Item target/release/typeport.dll python/typeport/
+      - run: python -m pip wheel --no-deps --wheel-dir dist --config-settings=--build-option=--plat-name=win_amd64 ./
+      - name: the wheel alone, away from the repository
+        run: |
+          python -m pip install --no-deps (Get-Item dist/*.whl)
+          cd $env:RUNNER_TEMP
+          python -c "import typeport; print(typeport.__file__)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel
+          path: dist/*.whl
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [lint, test, wheel]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel
+          path: wheels
+      # a tag alone has no release to attach files to: make one first if the tag doesn't have it yet
+      - name: attach the wheel to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" > /dev/null 2>&1 ||
+            gh release create "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --verify-tag \
+              --title "typeport ${GITHUB_REF_NAME#v}" \
+              --notes "What changed: [CHANGELOG.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/CHANGELOG.md)"
+          gh release upload "${GITHUB_REF_NAME}" wheels/*.whl --clobber --repo "${GITHUB_REPOSITORY}"

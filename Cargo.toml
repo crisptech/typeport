@@ -1,16 +1,21 @@
 [package]
 name = "typeport"
-version = "0.0.1"
+version = "0.1.0"
 edition = "2021"
 license = "MIT"
-authors = ["Pure Tech"]
+authors = ["Crisp Tech"]
 description = "Fonts and text: read font files, find installed fonts, measure and shape text, break lines."
+repository = "https://github.com/crisptech/typeport"
 publish = false
 
 [lib]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+
+[features]
+default = ["capi"]
+capi = []
 
 [profile.release]
 opt-level = 3

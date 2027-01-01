@@ -169,7 +169,9 @@ pub fn font_folders() -> Vec<PathBuf> {
         out.push(PathBuf::from("/usr/share/fonts"));
         out.push(PathBuf::from("/usr/local/share/fonts"));
         if let Some(home) = std::env::var_os("HOME") {
-            out.push(PathBuf::from(home).join(".fonts"));
+            let home = PathBuf::from(home);
+            out.push(home.join(".local").join("share").join("fonts"));
+            out.push(home.join(".fonts"));
         }
     }
     out
@@ -241,4 +243,99 @@ pub fn find_in(faces: &[Face], family: &str, bold: bool, italic: bool) -> Option
 /// [`find_in`] over the installed fonts.
 pub fn find(family: &str, bold: bool, italic: bool) -> Option<Found> {
     find_in(installed(), family, bold, italic)
+}
+
+/// Free fonts drawn to the widths of a font that comes with Windows or Office.
+const TWINS: &[(&[&str], &[&str])] = &[
+    (&["arial", "helvetica"], &["Arial", "Liberation Sans", "Arimo"]),
+    (&["times new roman", "times"], &["Times New Roman", "Liberation Serif", "Tinos"]),
+    (&["courier new", "courier"], &["Courier New", "Liberation Mono", "Cousine"]),
+    (&["calibri"], &["Carlito"]),
+    (&["cambria"], &["Caladea"]),
+];
+
+/// What plain text is set in when neither its font nor a twin of it is there: the first of these that is.
+const PLAIN: &[&str] = &[
+    "Arial", "Liberation Sans", "Arimo", "Helvetica Neue", "Helvetica", "DejaVu Sans", "Noto Sans", "Ubuntu", "Cantarell",
+];
+
+/// The face among `faces` that stands in for a family that isn't one of them: a font of the same widths, else a plain
+/// sans-serif, else any face at all. None only when there are no faces.
+pub fn stand_in_in(faces: &[Face], family: &str, bold: bool, italic: bool) -> Option<Found> {
+    let wanted = family.trim().to_lowercase();
+    let twins = TWINS.iter().find(|(of, _)| of.contains(&wanted.as_str())).map_or(&[][..], |(_, twins)| twins);
+    twins.iter().chain(PLAIN).find_map(|name| find_in(faces, name, bold, italic)).or_else(|| {
+        let any = faces.iter().find(|f| !f.families.is_empty())?;
+        find_in(faces, &any.families[0], bold, italic)
+    })
+}
+
+/// [`stand_in_in`] over the installed fonts.
+pub fn stand_in(family: &str, bold: bool, italic: bool) -> Option<Found> {
+    stand_in_in(installed(), family, bold, italic)
+}
+
+/// Families to try, in order, when the font a subtitle asks for lacks a character: Windows'
+/// own interface fonts per script, then symbols and emoji, then what Linux and Mac systems have.
+pub const FALLBACK_FAMILIES: &[&str] = &[
+    "Segoe UI", "Segoe UI Symbol", "Segoe UI Emoji", "Microsoft YaHei UI", "Microsoft JhengHei UI",
+    "Yu Gothic UI", "Malgun Gothic", "Nirmala UI", "Ebrima", "Leelawadee UI", "Gadugi",
+    "Myanmar Text", "Javanese Text", "Mongolian Baiti", "Segoe UI Historic", "Arial Unicode MS",
+    "Noto Sans", "DejaVu Sans", "Noto Sans CJK SC", "Noto Sans CJK JP", "Noto Sans CJK KR", "Noto Sans CJK TC",
+    "Noto Sans Arabic", "Noto Naskh Arabic", "Noto Sans Hebrew", "Noto Sans Thai", "Noto Sans Lao", "Noto Sans Khmer",
+    "Noto Sans Myanmar", "Noto Sans Devanagari", "Noto Sans Bengali", "Noto Sans Tamil", "Noto Sans Telugu",
+    "Noto Sans Kannada", "Noto Sans Malayalam", "Noto Sans Gujarati", "Noto Sans Gurmukhi", "Noto Sans Sinhala",
+    "Noto Sans Ethiopic", "Noto Sans Armenian", "Noto Sans Georgian", "Noto Sans Symbols", "Noto Sans Symbols 2",
+    "Lohit Devanagari", "Lohit Bengali", "Lohit Tamil", "WenQuanYi Micro Hei", "WenQuanYi Zen Hei", "FreeSans", "FreeSerif",
+    "Noto Color Emoji", "PingFang SC", "Hiragino Sans", "Apple SD Gothic Neo", "Geeza Pro", "Thonburi", "Kohinoor Devanagari",
+    "Apple Symbols", "Apple Color Emoji",
+];
+
+/// The first face of `families` (in order) that has a glyph for `cp`, with the weight and style
+/// asked for as closely as the family allows. Fonts are opened once per process.
+pub fn fallback(cp: u32, bold: bool, italic: bool, families: &[&str]) -> Option<Found> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+    type Opened = HashMap<(PathBuf, u32), Option<Arc<crate::font::Font>>>;
+    static OPEN: OnceLock<Mutex<Opened>> = OnceLock::new();
+    let open = OPEN.get_or_init(|| Mutex::new(HashMap::new()));
+    for family in families {
+        let Some(found) = find(family, bold, italic) else { continue };
+        let font = {
+            let mut cache = open.lock().unwrap_or_else(|e| e.into_inner());
+            cache.entry((found.path.clone(), found.index))
+                .or_insert_with(|| crate::font::Font::open(&found.path, found.index).ok().map(Arc::new))
+                .clone()
+        };
+        if font.is_some_and(|f| f.glyph(cp) != 0) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn face(family: &str, bold: bool) -> Face {
+        Face { path: PathBuf::from(format!("{family}{bold}.ttf")), index: 0, families: vec![family.to_lowercase()],
+               typographic: Vec::new(), full: Vec::new(), weight: if bold { 700 } else { 400 }, width: 5, bold, italic: false, truetype: true }
+    }
+
+    #[test]
+    fn a_missing_font_has_a_stand_in_wherever_there_is_a_font() {
+        let of = |names: &[&str], wanted: &str, bold: bool| {
+            let faces: Vec<Face> = names.iter().flat_map(|n| [face(n, false), face(n, true)]).collect();
+            stand_in_in(&faces, wanted, bold, false).map(|f| f.path.to_string_lossy().into_owned())
+        };
+        let linux = ["Ubuntu", "DejaVu Sans", "Liberation Mono", "Liberation Serif", "Carlito"];
+        assert_eq!(of(&linux, "Arial", false).as_deref(), Some("DejaVu Sansfalse.ttf"));
+        assert_eq!(of(&linux, " COURIER NEW ", true).as_deref(), Some("Liberation Monotrue.ttf"));
+        assert_eq!(of(&linux, "Times", false).as_deref(), Some("Liberation Seriffalse.ttf"));
+        assert_eq!(of(&linux, "Calibri", false).as_deref(), Some("Carlitofalse.ttf"));
+        assert_eq!(of(&["Carlito", "Arial"], "No Such Font", true).as_deref(), Some("Arialtrue.ttf"));
+        assert_eq!(of(&["Something Else"], "Arial", true).as_deref(), Some("Something Elsetrue.ttf"));
+        assert_eq!(of(&[], "Arial", false), None);
+    }
 }
